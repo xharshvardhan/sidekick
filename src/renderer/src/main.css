@@ -119,8 +119,9 @@
   font-size: 0.875em;
   line-height: 1.5;
 }
-/* Inline code wraps with the prose; code blocks and diagrams never wrap (a wrapped diagram is a broken diagram):
-   they keep their columns and scroll sideways. */
+/* Inline code wraps with the prose. Fenced blocks wrap too (the model often fences prose: a script to say, a
+   template), keeping their indentation. Only a block that is a drawing (.md-diagram, see isDiagram) keeps its
+   columns and scrolls sideways: a wrapped diagram is a broken diagram. */
 .card-md code {
   font-family: var(--font-mono);
   white-space: pre-wrap;
@@ -129,9 +130,14 @@
 .card-md pre,
 .card-md pre code {
   font-family: var(--font-mono);
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+.card-md .md-diagram pre,
+.card-md .md-diagram pre code {
   white-space: pre !important;
   overflow-wrap: normal;
-  word-break: normal;
 }
 .card-md pre {
   max-width: 100%;

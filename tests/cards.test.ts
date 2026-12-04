@@ -5,7 +5,7 @@ import { idleState } from '../src/main/engine'
 import { defaultSettings } from '../src/main/settings'
 import type { Llm } from '../src/main/llm'
 import type { LiveState } from '../src/shared/types'
-import { HOLD_MS, cardHolds, hasCode } from '../src/shared/hold'
+import { HOLD_MS, cardHolds, hasCode, isDiagram } from '../src/shared/hold'
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
@@ -289,6 +289,23 @@ describe('holding cards (code the user is typing from)', () => {
     expect(hasCode('Approach:\n```\nx = 1\n```')).toBe(true)
     expect(hasCode('```text\n[A] --> [B]\n```')).toBe(false)
     expect(hasCode('no fences, `inline` only')).toBe(false)
+  })
+
+  it('isDiagram: only drawings keep their columns; code and fenced prose wrap', () => {
+    expect(
+      isDiagram('[Client] --> [API] --> [DB]\n   |            |\n   +--> [Cache] <--+', 'text')
+    ).toBe(true)
+    expect(isDiagram('┌──────┐\n│ API  │\n└──────┘')).toBe(true)
+    expect(isDiagram('| step | owner |\n|------|-------|\n| plan | me    |', 'text')).toBe(true)
+    expect(
+      isDiagram(
+        'Thanks for the question. I led the migration end to end, and the result was a 40% drop.',
+        'text'
+      )
+    ).toBe(false)
+    expect(isDiagram('Situation: ...\nTask: ...\nAction: ...\nResult: ...')).toBe(false)
+    expect(isDiagram('def f(x) -> int:\n    return x  # --> not a drawing\n', 'python')).toBe(false)
+    expect(isDiagram('const f = (a) => a\nconst g = (b) => b')).toBe(false)
   })
 
   it('a code card blocks auto-promotion; the queued card waits for next-card', async () => {

@@ -1,9 +1,10 @@
-import { Fragment, useState, type CSSProperties, type ReactNode } from 'react'
+import { Fragment, isValidElement, useState, type CSSProperties, type ReactNode } from 'react'
 import { Check, ChevronRight, CircleAlert } from 'lucide-react'
+import { CodeBlockBase } from '@openai/apps-sdk-ui/components/CodeBlock'
 import { Markdown } from '@openai/apps-sdk-ui/components/Markdown'
 import { ShimmerText } from '@openai/apps-sdk-ui/components/ShimmerText'
 import type { Card, CardSection } from '../../../shared/types'
-import { hasCode } from '../../../shared/hold'
+import { hasCode, isDiagram } from '../../../shared/hold'
 import { call } from '../store'
 
 const KIND: Record<Card['source'], string> = {
@@ -256,9 +257,23 @@ function Detail({
       className={`card-md mt-2.5 text-secondary ${streaming ? 'caret' : ''}`}
       style={{ fontSize: px(13.5, scale) }}
     >
-      <Markdown skipHtml copyableCodeBlocks={false}>
+      <Markdown skipHtml copyableCodeBlocks={false} components={{ pre: Fenced }}>
         {markdown}
       </Markdown>
     </div>
+  )
+}
+
+/** A fenced block. It wraps to the card's width unless it is a diagram, which keeps its columns and scrolls. */
+function Fenced({ children }: { children?: ReactNode }): ReactNode {
+  const inner = isValidElement<{ children?: unknown; className?: string }>(children)
+    ? children.props
+    : {}
+  const code = typeof inner.children === 'string' ? inner.children.replace(/\n$/, '') : ''
+  const language = /language-(\S+)/.exec(inner.className ?? '')?.[1] ?? ''
+  return (
+    <CodeBlockBase className={isDiagram(code, language) ? 'md-diagram' : undefined}>
+      <CodeBlockBase.Code language={language || 'text'}>{code}</CodeBlockBase.Code>
+    </CodeBlockBase>
   )
 }
