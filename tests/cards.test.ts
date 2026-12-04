@@ -291,21 +291,22 @@ describe('holding cards (code the user is typing from)', () => {
     expect(hasCode('no fences, `inline` only')).toBe(false)
   })
 
-  it('isDiagram: only drawings keep their columns; code and fenced prose wrap', () => {
+  it('isDiagram: drawings keep their columns; code and prose in a fence wrap', () => {
+    const flow =
+      '[Client request]\n   |\n   v\n[Rate limiter]\n   |  token bucket per key\n   v\n[Service]'
+    const prose =
+      'We evaluate policies across task success, coordination quality and guardrails. Primary metrics include containment rate and time to control.'
+    expect(isDiagram(flow, 'text')).toBe(true) // one column: no arrows or boxes to detect, shape decides
+    expect(isDiagram(flow)).toBe(true)
     expect(
       isDiagram('[Client] --> [API] --> [DB]\n   |            |\n   +--> [Cache] <--+', 'text')
     ).toBe(true)
     expect(isDiagram('┌──────┐\n│ API  │\n└──────┘')).toBe(true)
-    expect(isDiagram('| step | owner |\n|------|-------|\n| plan | me    |', 'text')).toBe(true)
-    expect(
-      isDiagram(
-        'Thanks for the question. I led the migration end to end, and the result was a 40% drop.',
-        'text'
-      )
-    ).toBe(false)
-    expect(isDiagram('Situation: ...\nTask: ...\nAction: ...\nResult: ...')).toBe(false)
+    expect(isDiagram(`| step | owner | ${'-'.repeat(60)} |\n|------|-------|`, 'text')).toBe(true) // wide but drawn
+    expect(isDiagram(prose, 'text')).toBe(false)
+    expect(isDiagram(`Situation: ...\n${prose}`)).toBe(false)
     expect(isDiagram('def f(x) -> int:\n    return x  # --> not a drawing\n', 'python')).toBe(false)
-    expect(isDiagram('const f = (a) => a\nconst g = (b) => b')).toBe(false)
+    expect(isDiagram(flow, 'python')).toBe(false)
   })
 
   it('a code card blocks auto-promotion; the queued card waits for next-card', async () => {

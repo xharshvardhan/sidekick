@@ -18,21 +18,24 @@ export function hasCode(markdown: string): boolean {
   return false
 }
 
-/** Lines that are drawn, not written: box-drawing or arrow glyphs, ASCII boxes, "[A] --> [B]" edges, table rules. */
+/** A line that is drawn, not written: box-drawing or arrow glyphs, ASCII boxes, "-->" edges, table rules. */
 const DRAWN =
   /[\u2500-\u257f\u2190-\u21ff\u25b2-\u25c4]|\+-{2,}\+|-{2,}>|<-{2,}|={2,}>|^\s*\|.*\|\s*$/
 
+/** Diagrams are drawn to fit a narrow panel (the prompt caps them at 50 columns); prose in a fence runs far longer. */
+const PROSE_LINE = 60
+
 /**
  * A fenced block whose columns carry meaning, so it must keep its line breaks and scroll sideways rather than
- * wrap. Only untagged or ```text blocks can be diagrams; two drawn lines (or one box-drawing glyph) decide it.
- * Everything else (code, and prose the model put in a fence) wraps to the card's width.
+ * wrap. Code tagged with a language wraps. An untagged or ```text block keeps its columns unless it is prose
+ * the model put in a fence (a paste-ready answer, a script to say): some line too long for any diagram, and
+ * nothing drawn. A one-column flow of "[Box]", "|" and "v" lines has no arrows to detect, so shape decides.
  */
 export function isDiagram(code: string, language = ''): boolean {
   if (language && !DIAGRAM.test(language)) return false
-  if (/[\u2500-\u257f]/.test(code)) return true
-  let drawn = 0
-  for (const line of code.split('\n')) if (DRAWN.test(line) && ++drawn >= 2) return true
-  return false
+  const lines = code.split('\n')
+  if (lines.every((l) => l.length <= PROSE_LINE)) return true
+  return lines.some((l) => DRAWN.test(l))
 }
 
 export function cardHolds(card: Card | undefined, now: number): boolean {
