@@ -193,6 +193,54 @@ describe('card policy (mocked model)', () => {
     expect(t.state.cards).toHaveLength(0)
   })
 
+  it('a short tag after a question ("right?") re-runs the answer it cut off', async () => {
+    const t = setup([NEW('Dropped.'), NEW('The answer.')], { firstChunkMs: 300 })
+    t.setActivity({ lastYouSpeechAt: Date.now() - 1000 })
+    const now = Date.now()
+    t.director.onThemEnd(now - 3000, now) // the question
+    await sleep(50)
+    t.director.onThemStart() // "right?"
+    t.director.onThemEnd(Date.now() - 500, Date.now())
+    await sleep(700)
+    expect(t.runs.map((r) => r.outcome)).toEqual(['cancelled', 'new'])
+    expect(t.state.cards[0].sections[0].say).toBe('The answer.')
+  })
+
+  it('the user talked through their remark: a follow-up waits in the queue, the card on screen stays', async () => {
+    const t = setup([NEW('One.'), EXT('Two.')])
+    await t.auto()
+    const first = t.state.cards[0]
+    const now = Date.now()
+    t.setActivity({ youSpeaking: true, youSpeechStartedAt: now - 8000 })
+    t.director.onThemEnd(now - 2000, now)
+    await sleep(300)
+    expect(t.runs.at(-1)!.reason).toBe('user mid-answer')
+    expect(first.sections).toHaveLength(1)
+    expect(t.state.activeCardId).toBe(first.id)
+    expect(t.state.queuedCardId).toBe(t.state.cards[1].id)
+    // a pause to think does not bring it up; a long silence does
+    const stopped = Date.now()
+    const quiet = (ms: number): UserActivity => ({
+      now: stopped + ms,
+      youSpeaking: false,
+      lastYouSpeechAt: stopped
+    })
+    expect(t.deck.tick(quiet(4000))).toBe(false)
+    expect(t.deck.tick(quiet(6500))).toBe(true)
+    expect(t.state.activeCardId).toBe(t.state.cards[1].id)
+  })
+
+  it('the user listened and then started answering: the follow-up lands on the card at once', async () => {
+    const t = setup([NEW('One.'), EXT('Two.')])
+    await t.auto()
+    const now = Date.now()
+    t.setActivity({ youSpeaking: true, youSpeechStartedAt: now + 1 })
+    t.director.onThemEnd(now - 2000, now)
+    await sleep(300)
+    expect(t.state.cards).toHaveLength(1)
+    expect(t.state.cards[0].sections).toHaveLength(2)
+  })
+
   it('thinking turns on only after 400 ms of a live generation', async () => {
     const t = setup([NEW('Slow.')], { firstChunkMs: 700 })
     const now = Date.now()

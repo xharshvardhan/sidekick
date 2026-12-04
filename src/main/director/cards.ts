@@ -8,6 +8,7 @@ import { cardHolds } from '../../shared/hold'
 export type DeckState = Pick<LiveState, 'cards' | 'activeCardId' | 'queuedCardId' | 'pinned'>
 
 export const QUIET_MS = 2500 // user silence before a queued card is promoted
+export const HELD_QUIET_MS = 6000 // ...and before a card that came mid-answer is: a pause to think is not the end of the answer
 export const FRESH_MS = 4000 // an active card younger than this is not replaced
 export const MAX_SECTIONS = 3 // a follow-up beyond this starts a new card
 
@@ -26,6 +27,8 @@ export class Deck {
   private sectionStart = new Map<string, number>()
   /** sections whose detail the deep model wrote; a still-streaming cue must not overwrite it */
   deepDetail = new Set<string>()
+  /** a queued card that came while the user was mid-answer: it waits for a longer silence */
+  heldId: string | undefined
 
   constructor(public s: DeckState) {}
 
@@ -156,6 +159,12 @@ export class Deck {
   tick(a: UserActivity): boolean {
     if (!this.queued) return false
     if (this.active && this.shouldQueue(a)) return false
+    if (
+      this.queued.id === this.heldId &&
+      a.lastYouSpeechAt > 0 &&
+      a.now - a.lastYouSpeechAt < HELD_QUIET_MS
+    )
+      return false
     this.activate(this.queued.id)
     return true
   }

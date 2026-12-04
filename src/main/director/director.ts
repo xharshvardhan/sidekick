@@ -63,6 +63,17 @@ const BACKCHANNEL_MS = 700
 const YOU_RECENT_MS = 3000
 const THINKING_DELAY_MS = 400
 const PREVIOUS_MS = 5 * 60_000
+const HANG_MS = 550 // the segmenter reports a speech end this long after the speech stopped
+const JUST_BEFORE_MS = 1500
+const REMARK_MS = 2500 // their speech shorter than this, right after the user's, is a remark until proven a question
+
+/** How much of their segment the user spoke over, judged from the user's latest stretch of speech. */
+function spokenOver(a: UserActivity, startedAt: number, endedAt: number): number {
+  const from = a.youSpeechStartedAt ?? 0
+  if (!from) return 0
+  const to = a.youSpeaking || a.lastYouSpeechAt < from ? a.now : a.lastYouSpeechAt - HANG_MS
+  return Math.max(0, Math.min(to, endedAt) - Math.max(from, startedAt))
+}
 
 interface Gen {
   ctrl: AbortController
@@ -75,6 +86,8 @@ export class Director {
   private deeps = new Map<string, { ctrl: AbortController; cardId: string; screen: boolean }>()
   private brief: Brief | null = null
   private briefParts: Part[] = []
+  /** an auto answer was dropped unshown because they spoke again; the question it was for is still open */
+  private dropped = false
 
   constructor(private d: DirectorDeps) {}
 
@@ -95,7 +108,10 @@ export class Director {
   /** They started talking again: drop an auto answer that has not shown anything yet. */
   onThemStart(): void {
     const g = this.gens.get('auto')
-    if (g && !g.shown) g.ctrl.abort('they kept talking')
+    if (g && !g.shown) {
+      g.ctrl.abort('they kept talking')
+      this.dropped = true
+    }
   }
 
   /** They finished a segment. Audio fast path: run now, the segment audio is in the context. */
@@ -103,8 +119,11 @@ export class Director {
     const dur = endedAt - startedAt
     if (!this.d.state.autoCue || this.d.state.session !== 'live') return
     const a = this.d.activity()
+    // A short sound is a backchannel, unless it cut off the answer to what they said just before it
+    // ("...how would you do that?" + "right?"): then the question still needs its run.
     if (
       dur < BACKCHANNEL_MS &&
+      !this.dropped &&
       (a.youSpeaking || (a.lastYouSpeechAt && a.now - a.lastYouSpeechAt < YOU_RECENT_MS))
     ) {
       this.d.onRun?.({
@@ -117,7 +136,19 @@ export class Director {
       })
       return
     }
-    void this.run('auto', TASKS.auto, { speechEndAt: endedAt })
+    // Is the user in the middle of an answer, reading the card on screen? Either they talked through most of
+    // this, or it is a short remark dropped in right after they spoke. What comes of it must then wait its turn.
+    const over = spokenOver(a, startedAt, endedAt) >= dur / 2
+    const justAfter =
+      a.lastYouSpeechAt > 0 && startedAt - (a.lastYouSpeechAt - HANG_MS) < JUST_BEFORE_MS
+    const secs = `${(dur / 1000).toFixed(1)} s`
+    const rightNow = over
+      ? `RIGHT NOW: they said this (${secs}) while the user was talking. The user is in the middle of an answer; what the user is saying may not be in the transcript yet. A remark made over the user is almost always a reaction: @none unless it asks the user something new or challenges them.`
+      : justAfter
+        ? `RIGHT NOW: the user was speaking until just before they said this (${secs}) and may be in the middle of an answer or of asking something. If this only reacts to, confirms or answers what the user was saying: @none.`
+        : undefined
+    const midAnswer = over || (justAfter && dur < REMARK_MS)
+    void this.run('auto', TASKS.auto, { speechEndAt: endedAt, midAnswer, rightNow })
   }
 
   ask(question: string): Promise<void> {
@@ -159,9 +190,16 @@ export class Director {
   private async run(
     kind: Exclude<TriggerKind, 'deeper'>,
     task: string,
-    extra: { speechEndAt?: number; image?: string; startedAt?: number } = {}
+    extra: {
+      speechEndAt?: number
+      image?: string
+      startedAt?: number
+      midAnswer?: boolean // the trigger came while the user held the floor
+      rightNow?: string
+    } = {}
   ): Promise<void> {
     if (!this.brief) return
+    if (kind === 'auto') this.dropped = false
     const manual = kind !== 'auto'
     const gen = this.start(kind)
     const now = this.now()
@@ -185,12 +223,20 @@ export class Director {
       deep = p.deep
       if (p.kind === 'none' || !p.say) return
       if (!target) {
-        const a = this.d.activity()
-        const ext = p.kind === 'extend' ? deck.addSection(askedAt, shownCard?.id) : null
+        // The trigger came mid-answer: if the user is still talking, this must not replace the lines they are
+        // reading. No new section on the visible card, and their speech does not count as answering this, so
+        // it waits in the queue until they pause. (If they have gone quiet, it shows at once as usual.)
+        const held = !!extra.midAnswer && deck.shouldQueue(this.d.activity())
+        const a = held ? { ...this.d.activity(), youSpeechStartedAt: 0 } : this.d.activity()
+        const visible = shownCard?.id === this.d.state.activeCardId
+        const ext =
+          p.kind === 'extend' && !(held && visible) ? deck.addSection(askedAt, shownCard?.id) : null
         // A follow-up that does not fit on its card belongs to the answer in progress: show it now, not queued.
-        const overflow = p.kind === 'extend' && !ext && !this.d.state.pinned
+        const overflow = p.kind === 'extend' && !ext && !this.d.state.pinned && !held
         if (overflow) rec.reason = 'follow-up on a full card'
+        else if (held) rec.reason = 'user mid-answer'
         target = ext ?? deck.addCard(source, askedAt, a, manual || overflow)
+        if (held && !ext) deck.heldId = target.card.id
         made = ext ? 'extend' : 'new'
         rec.cardId = target.card.id
         gen.shown = true
@@ -221,6 +267,7 @@ export class Director {
             ...ctx,
             card: shownCard,
             task,
+            rightNow: extra.rightNow,
             image: extra.image
           }),
           signal: gen.ctrl.signal,

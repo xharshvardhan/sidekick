@@ -90,11 +90,26 @@ async function main(): Promise<void> {
   const convo = new Conversation(state.utterances)
   const deck = new Deck(state)
   let lastYouEnd = 0
+  let youStart = 0
   const activity = (): UserActivity => ({
     now: now(),
     youSpeaking: state.partial.you,
-    lastYouSpeechAt: lastYouEnd
+    lastYouSpeechAt: lastYouEnd,
+    youSpeechStartedAt: youStart
   })
+  // what the user saw and when: every change of the card on screen or of its newest section
+  const screen: { t: number; card: string; sections: number }[] = []
+  let onScreen = ''
+  const watch = (): void => {
+    const key = `${state.activeCardId}:${deck.active?.sections.length ?? 0}`
+    if (key === onScreen || !state.activeCardId) return
+    onScreen = key
+    screen.push({
+      t: (now() - EPOCH) / 1000,
+      card: state.activeCardId,
+      sections: deck.active?.sections.length ?? 0
+    })
+  }
   const runs: RunRecord[] = []
   const decisions: Decision[] = []
   const director = new Director({
@@ -153,6 +168,7 @@ async function main(): Promise<void> {
     while (now() < target) {
       if (director.busy || folding) await sleep(5)
       else off += Math.min(target, lastTick + TICK_MS) - now() // idle: jump
+      watch()
       if (now() - lastTick >= TICK_MS || now() >= target) {
         deck.tick(activity())
         lastTick = now()
@@ -161,16 +177,20 @@ async function main(): Promise<void> {
   }
 
   const t0 = Date.now()
+  const open = { you: 0, them: 0 }
   let last = -1
   for (const ev of evs) {
     await advance(at(ev.t))
     const { g } = ev
     if (!ev.end) {
+      open[g.speaker]++
       state.partial = { ...state.partial, [g.speaker]: true }
+      if (g.speaker === 'you') youStart = now()
       if (g.speaker === 'them') director.onThemStart()
       continue
     }
-    state.partial = { ...state.partial, [g.speaker]: false }
+    // recorded utterances can run into each other: the speaker has stopped only when none is still open
+    state.partial = { ...state.partial, [g.speaker]: --open[g.speaker] > 0 }
     if (g.speaker === 'you') lastYouEnd = now()
     addUtterance(g)
     if (g.speaker === 'them') {
@@ -219,7 +239,12 @@ async function main(): Promise<void> {
   writeFileSync(
     join(dir, `${name}.json`),
     JSON.stringify(
-      { range: { from, to: Math.min(to, call.duration) }, ...result, summary: convo.summary },
+      {
+        range: { from, to: Math.min(to, call.duration) },
+        ...result,
+        screen,
+        summary: convo.summary
+      },
       null,
       1
     )

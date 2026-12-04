@@ -29,8 +29,11 @@ const ROLES: Record<SessionPreset, { them: string; help: string }> = {
   talking (3 or 4 steps).
 - "Do you have any questions for us?": suggest two sharp questions built on what they said earlier in this call (their
   product, customers, scale, problems they mentioned); the say line asks the better one.
-- When the user has asked them a question, their answer needs no help: @none, even during long pauses in it.
-- Never suggest questions for the user to ask them, unless they just invited questions.
+- When the user has asked them a question, their answer needs no help: @none, even during long pauses in it and
+  when the answer ends. Do not offer the next question to ask or a reaction to their answer ("That makes sense. How
+  do you…"): the user carries on by themselves.
+- Never suggest questions for the user to ask them, unless they just invited questions ("any questions for us?",
+  "anything else?"). One invitation gets one card; their answers after it are @none until they invite again.
 - Salary or notice-period questions: only use numbers that are in the brief; otherwise suggest deflecting politely.`
   },
   sales: {
@@ -82,6 +85,11 @@ Answer @none when:
 - they are still explaining (an overview, a story, context for a task) and have not asked anything yet; a pause in a long
   explanation is not a question
 - they are answering a question the user asked
+- the user is mid-answer (a RIGHT NOW line says so) and they only acknowledge, confirm, agree, finish the user's
+  sentence or answer the user's own question ("exactly, you'll have read access", "yeah, we do", "right, in sector 23"):
+  the user carries on with the card they have. Mid-answer, only a new question, a redirect ("take an example from your
+  current job instead") or a challenge gets a card
+- they make a statement and tag it with "right?", "no?" or "you know?" to carry the user along: that seeks a nod, not an answer
 Never make a card that only reacts or agrees ("That makes sense…"): a card is for when the user has to reply now.
 Help when they ask the user something, challenge or object to what the user said, ask for an opinion, decision or
 estimate, or when the user is clearly stuck.
@@ -274,6 +282,7 @@ export interface ContextInput {
   audio: PendingAudio[]
   audioOmittedMs?: number // older untranscribed speech left out to bound the request
   task: string
+  rightNow?: string // what the user was doing when they spoke (auto cues)
   image?: string // base64 JPEG
 }
 
@@ -299,7 +308,7 @@ export function contextParts(c: ContextInput): Part[] {
     }
   }
   if (c.image) parts.push({ inlineData: { mimeType: 'image/jpeg', data: c.image } })
-  parts.push({ text: c.task })
+  parts.push({ text: c.rightNow ? `${c.rightNow}\n${c.task}` : c.task })
   return parts
 }
 
