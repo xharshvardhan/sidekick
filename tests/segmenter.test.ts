@@ -115,4 +115,29 @@ describe('Segmenter', () => {
     const pcm = tone(100)
     expect(Array.from(wavToPcm(pcmToWav(pcm)))).toEqual(Array.from(pcm))
   })
+
+  it('pause events: a 300 ms gap pauses and resumes; the final silence pauses, then ends with the same end time', () => {
+    const ev: string[] = []
+    let paused: Segment | undefined
+    let ended: Segment | undefined
+    const s = new Segmenter({
+      pauseMs: 200,
+      onPause: (x) => {
+        ev.push('pause')
+        paused = x
+      },
+      onResume: () => ev.push('resume'),
+      onEnd: (x) => {
+        ev.push('end')
+        ended = x
+      }
+    })
+    s.anchor(1_000_000)
+    for (const c of [silence(500, 20), tone(1000), silence(300, 20), tone(1000), silence(1000, 20)])
+      s.push(c)
+    expect(ev).toEqual(['pause', 'resume', 'pause', 'end'])
+    expect(paused!.endedAt).toBe(ended!.endedAt)
+    expect(paused!.startedAt).toBe(ended!.startedAt)
+    expect(paused!.pcm.length).toBeGreaterThan(SR * 2)
+  })
 })

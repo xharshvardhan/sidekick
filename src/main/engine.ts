@@ -44,6 +44,8 @@ interface Channel {
 }
 
 const STT_PARALLEL = 3
+const EARLY_PAUSE_MS = 200 // their silence that starts an answer early (the segment itself ends at 550 ms)
+const EARLY = 'early' // key of the paused segment's audio among the untranscribed speech
 const LOUD_RMS = 300 // "the system channel has audio"
 const ZERO_FALLBACK_MS = 3000
 const PERMISSION_RECHECK_MS = 3000
@@ -293,6 +295,14 @@ export class Engine {
       onStart: () => this.onSpeechStart(speaker),
       onEnd: (s) => this.onSpeechEnd(speaker, s),
       onDrop: () => this.setPartial(speaker, false),
+      // their pauses start the answer early; it is shown only if the pause turns out to be the end
+      ...(speaker === 'them'
+        ? {
+            pauseMs: EARLY_PAUSE_MS,
+            onPause: (s: Segment) => this.onThemPause(s),
+            onResume: () => this.onThemResume()
+          }
+        : {}),
       // energy gate: mic "speech" that is really the speakers' echo (residual echo with AEC on)
       suppress:
         speaker === 'you'
@@ -463,7 +473,19 @@ export class Engine {
     if (speaker === 'them') this.director.onThemStart()
   }
 
+  private onThemPause(soFar: Segment): void {
+    if (this.state.session !== 'live' || this.ending) return
+    this.pending.set(EARLY, { speaker: 'them', seg: soFar }) // the early run hears it; replaced when the segment ends
+    if (!this.director.onThemPause(soFar.startedAt, soFar.endedAt)) this.pending.delete(EARLY)
+  }
+
+  private onThemResume(): void {
+    this.pending.delete(EARLY)
+    this.director.onThemResume()
+  }
+
   private onSpeechEnd(speaker: Speaker, seg: Segment): void {
+    if (speaker === 'them') this.pending.delete(EARLY)
     this.setPartial(speaker, false)
     if (this.state.session !== 'live') return
     if (speaker === 'you') this.lastYouEndAt = Date.now()

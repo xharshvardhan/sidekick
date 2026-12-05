@@ -25,6 +25,7 @@ export interface Decision {
 }
 
 const START_DELAY_S = 0.1 // the segmenter reports a start after 100 ms of speech
+const PAUSE_S = 0.2 // their silence that starts an answer early (EARLY_PAUSE_MS in the engine)
 const TICK_MS = 250
 
 function arg(name: string): string | undefined {
@@ -153,11 +154,16 @@ async function main(): Promise<void> {
   for (const g of segs.filter((g) => g.end + HANG_S < from)) addUtterance(g)
   if (folding) await folding
 
-  type Ev = { t: number; end: boolean; g: Seg }
+  // Pauses inside a segment (they stop for 200 to 550 ms, then go on) are not replayed: only its last one is.
+  const early = !flag('no-early')
+  type Ev = { t: number; end: boolean; pause?: boolean; g: Seg }
   const evs: Ev[] = segs
     .filter((g) => g.end + HANG_S >= from && g.start < to)
     .flatMap((g) => [
       { t: g.start + START_DELAY_S, end: false, g },
+      ...(early && g.speaker === 'them'
+        ? [{ t: g.end + PAUSE_S, end: false, pause: true, g }]
+        : []),
       { t: g.end + HANG_S, end: true, g }
     ])
     .sort((a, b) => a.t - b.t || Number(b.end) - Number(a.end))
@@ -179,9 +185,17 @@ async function main(): Promise<void> {
   const t0 = Date.now()
   const open = { you: 0, them: 0 }
   let last = -1
+  const added = new Set<Seg>()
   for (const ev of evs) {
     await advance(at(ev.t))
     const { g } = ev
+    if (ev.pause) {
+      // live, the early run hears the segment's audio; here its words stand in for that
+      addUtterance(g)
+      added.add(g)
+      director.onThemPause(at(g.start), at(g.end))
+      continue
+    }
     if (!ev.end) {
       open[g.speaker]++
       state.partial = { ...state.partial, [g.speaker]: true }
@@ -192,7 +206,7 @@ async function main(): Promise<void> {
     // recorded utterances can run into each other: the speaker has stopped only when none is still open
     state.partial = { ...state.partial, [g.speaker]: --open[g.speaker] > 0 }
     if (g.speaker === 'you') lastYouEnd = now()
-    addUtterance(g)
+    if (!added.has(g)) addUtterance(g)
     if (g.speaker === 'them') {
       director.onThemEnd(at(g.start), at(g.end))
     }

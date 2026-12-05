@@ -78,6 +78,9 @@ function spokenOver(a: UserActivity, startedAt: number, endedAt: number): number
 interface Gen {
   ctrl: AbortController
   shown: boolean
+  /** started at a pause: nothing goes on screen until the pause proves to be the end of their turn */
+  hold?: boolean
+  release?: () => void
 }
 
 export class Director {
@@ -88,6 +91,8 @@ export class Director {
   private briefParts: Part[] = []
   /** an auto answer was dropped unshown because they spoke again; the question it was for is still open */
   private dropped = false
+  /** the run started at their latest pause, and the speech it answers */
+  private early: { gen: Gen; startedAt: number; endedAt: number } | null = null
 
   constructor(private d: DirectorDeps) {}
 
@@ -114,8 +119,42 @@ export class Director {
     }
   }
 
+  /** They paused (it may be the end): start the answer now and hold it back until `onThemEnd` confirms.
+   *  Returns false when no run was started. */
+  onThemPause(startedAt: number, endedAt: number): boolean {
+    const g = this.gens.get('auto')
+    if (g?.shown) return false // an answer is still being written on screen: let it finish
+    this.early = null
+    const gen = this.trigger(startedAt, endedAt, true)
+    if (gen) this.early = { gen, startedAt, endedAt }
+    return !!gen
+  }
+
+  /** They spoke again after a pause: what was started for it is void. */
+  onThemResume(): void {
+    const e = this.early
+    this.early = null
+    if (e?.gen.hold) e.gen.ctrl.abort('they kept talking (early start)')
+  }
+
   /** They finished a segment. Audio fast path: run now, the segment audio is in the context. */
   onThemEnd(startedAt: number, endedAt: number): void {
+    const e = this.early
+    this.early = null
+    if (e?.gen.hold && !e.gen.ctrl.signal.aborted) {
+      // the pause was the end, and the answer to exactly this speech is already on its way: let it show
+      if (e.startedAt === startedAt && e.endedAt === endedAt && this.gens.get('auto') === e.gen) {
+        this.dropped = false
+        e.gen.hold = false
+        e.gen.release?.()
+        return
+      }
+      e.gen.ctrl.abort('they kept talking (early start)')
+    }
+    this.trigger(startedAt, endedAt, false)
+  }
+
+  private trigger(startedAt: number, endedAt: number, early: boolean): Gen | undefined {
     const dur = endedAt - startedAt
     if (!this.d.state.autoCue || this.d.state.session !== 'live') return
     const a = this.d.activity()
@@ -126,6 +165,7 @@ export class Director {
       !this.dropped &&
       (a.youSpeaking || (a.lastYouSpeechAt && a.now - a.lastYouSpeechAt < YOU_RECENT_MS))
     ) {
+      if (early) return // the segment's end reports the skip
       this.d.onRun?.({
         kind: 'auto',
         startedAt: a.now,
@@ -148,7 +188,10 @@ export class Director {
         ? `RIGHT NOW: the user was speaking until just before they said this (${secs}) and may be in the middle of an answer or of asking something. If this only reacts to, confirms or answers what the user was saying: @none.`
         : undefined
     const midAnswer = over || (justAfter && dur < REMARK_MS)
-    void this.run('auto', TASKS.auto, { speechEndAt: endedAt, midAnswer, rightNow })
+    const gen = this.start('auto')
+    gen.hold = early
+    void this.run('auto', TASKS.auto, { speechEndAt: endedAt, midAnswer, rightNow }, gen)
+    return gen
   }
 
   ask(question: string): Promise<void> {
@@ -179,6 +222,11 @@ export class Director {
     return gen
   }
 
+  private finishQuietly(kind: TriggerKind, gen: Gen): void {
+    if (this.gens.get(kind) === gen) this.gens.delete(kind)
+    if (!this.gens.size) this.d.state.thinking = false
+  }
+
   private finish(kind: TriggerKind, gen: Gen, rec: RunRecord): void {
     if (this.gens.get(kind) === gen) this.gens.delete(kind)
     if (!this.gens.size) this.d.state.thinking = false
@@ -196,12 +244,12 @@ export class Director {
       startedAt?: number
       midAnswer?: boolean // the trigger came while the user held the floor
       rightNow?: string
-    } = {}
+    } = {},
+    gen = this.start(kind)
   ): Promise<void> {
-    if (!this.brief) return
-    if (kind === 'auto') this.dropped = false
+    if (!this.brief) return this.finishQuietly(kind, gen)
+    if (kind === 'auto' && !gen.hold) this.dropped = false
     const manual = kind !== 'auto'
-    const gen = this.start(kind)
     const now = this.now()
     const rec: RunRecord = {
       kind,
@@ -219,6 +267,7 @@ export class Director {
     let deep = false
 
     const apply = (text: string, done: boolean): void => {
+      if (gen.hold) return // a later chunk, the release or the end of the stream shows it
       const p = parseCue(text, done)
       deep = p.deep
       if (p.kind === 'none' || !p.say) return
@@ -276,9 +325,16 @@ export class Director {
         (full) => {
           rec.firstChunkAt ??= this.now()
           rec.raw = full
+          gen.release = () => apply(full, false) // released mid-stream: show what has arrived
           if (!gen.ctrl.signal.aborted) apply(full, false)
         }
       )
+      // written before their pause was confirmed as the end: wait for that (or for them to speak again)
+      if (gen.hold && !gen.ctrl.signal.aborted)
+        await new Promise<void>((res) => {
+          gen.release = res
+          gen.ctrl.signal.addEventListener('abort', () => res(), { once: true })
+        })
       if (gen.ctrl.signal.aborted) throw new DOMException('aborted', 'AbortError')
       apply(text, true)
       rec.outcome = made

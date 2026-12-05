@@ -14,6 +14,11 @@ export interface SegmenterOptions {
   onEnd?: (seg: Segment) => void
   /** A started segment turned out too short to keep (clears the speaking flag). */
   onDrop?: () => void
+  /** The speaker has been silent for `pauseMs`: the segment so far. `onEnd` follows unless `onResume` comes first. */
+  onPause?: (soFar: Segment) => void
+  /** Speech again after `onPause`: the same segment goes on. */
+  onResume?: () => void
+  pauseMs?: number // 0 = no pause events
   /** Return true to treat this frame as non-speech (energy gate against echo). */
   suppress?: (frameRms: number) => boolean
   preRollMs?: number
@@ -37,7 +42,9 @@ export class Segmenter {
   lastRms = 0
   private peak = 0
   private recent: number[] = [] // frame rms, last 3 s
-  private o: Required<Omit<SegmenterOptions, 'onStart' | 'onEnd' | 'onDrop' | 'suppress'>>
+  private o: Required<
+    Omit<SegmenterOptions, 'onStart' | 'onEnd' | 'onDrop' | 'onPause' | 'onResume' | 'suppress'>
+  >
   private anchorAt = 0
   private sample = 0 // samples processed since anchor
   private pending = new Int16Array(0) // incomplete frame
@@ -48,6 +55,7 @@ export class Segmenter {
   private speechFrames = 0
   private run = 0 // consecutive speech frames
   private started = false
+  private paused = false
 
   constructor(private opts: SegmenterOptions = {}) {
     this.o = {
@@ -57,7 +65,8 @@ export class Segmenter {
       softMs: Math.min(opts.softMs ?? 12000, opts.maxMs ?? 20000), // never beyond the hard cap
       minSpeechMs: opts.minSpeechMs ?? 250,
       startSpeechMs: opts.startSpeechMs ?? 100,
-      minRms: opts.minRms ?? 120
+      minRms: opts.minRms ?? 120,
+      pauseMs: opts.pauseMs ?? 0
     }
   }
 
@@ -136,6 +145,7 @@ export class Segmenter {
       this.speechFrames = 1
       this.run = 1
       this.started = false
+      this.paused = false
     } else {
       this.seg.push(f)
       this.run = speech ? this.run + 1 : 0
@@ -150,27 +160,46 @@ export class Segmenter {
       this.opts.onStart?.(this.timeOf(this.segStartSample))
     }
     const silentMs = ((this.sample - this.lastSpeechSample) * 1000) / SAMPLE_RATE
+    if (this.paused && speech) {
+      this.paused = false
+      this.opts.onResume?.()
+    } else if (
+      this.started &&
+      !this.paused &&
+      this.o.pauseMs > 0 &&
+      silentMs >= this.o.pauseMs &&
+      this.speechFrames * FRAME_MS >= this.o.minSpeechMs
+    ) {
+      this.paused = true
+      this.opts.onPause?.(this.cut())
+    }
     const lenMs = ((this.sample - this.segStartSample) * 1000) / SAMPLE_RATE
     const dip = lenMs >= this.o.softMs && silentMs >= DIP_MS
     if (dip || silentMs >= this.o.hangMs || lenMs >= this.o.maxMs) this.close()
   }
 
-  private close(): void {
+  /** The open segment as it stands. */
+  private cut(): Segment {
     const frames = this.seg!
-    const speechMs = this.speechFrames * FRAME_MS
     // trim trailing silence down to a short tail
     const tailFrames = Math.ceil(TAIL_MS / FRAME_MS)
     const silentFrames = Math.round((this.sample - this.lastSpeechSample) / FRAME)
     const keep = frames.length - Math.max(0, silentFrames - tailFrames)
     const pcm = new Int16Array(keep * FRAME)
     for (let k = 0; k < keep; k++) pcm.set(frames[k], k * FRAME)
-    const seg: Segment = {
+    return {
       pcm,
       startedAt: this.timeOf(this.segStartSample),
       endedAt: this.timeOf(this.lastSpeechSample),
-      speechMs
+      speechMs: this.speechFrames * FRAME_MS
     }
+  }
+
+  private close(): void {
+    const seg = this.cut()
+    const { speechMs } = seg
     this.seg = null
+    this.paused = false
     const wasStarted = this.started
     this.started = false
     if (!wasStarted) return

@@ -206,6 +206,59 @@ describe('card policy (mocked model)', () => {
     expect(t.state.cards[0].sections[0].say).toBe('The answer.')
   })
 
+  it('an answer started at their pause shows nothing until the pause proves to be the end', async () => {
+    const t = setup([NEW('Early.')], { firstChunkMs: 20 })
+    const now = Date.now()
+    expect(t.director.onThemPause(now - 3000, now)).toBe(true)
+    await sleep(250) // the model has finished writing
+    expect(t.state.cards).toHaveLength(0)
+    t.director.onThemEnd(now - 3000, now)
+    await sleep(50)
+    expect(t.state.cards[0].sections[0].say).toBe('Early.')
+    expect(t.runs.map((r) => r.outcome)).toEqual(['new'])
+  })
+
+  it('an early answer still streaming is shown from the moment the end is confirmed', async () => {
+    const t = setup([
+      { text: NEW('Early and long enough to stream.'), firstChunkMs: 10, chunkMs: 40 }
+    ])
+    const now = Date.now()
+    t.director.onThemPause(now - 3000, now)
+    await sleep(150)
+    expect(t.state.cards).toHaveLength(0)
+    t.director.onThemEnd(now - 3000, now)
+    await sleep(120)
+    expect(t.state.cards).toHaveLength(1)
+    expect(t.state.cards[0].status).toBe('streaming')
+  })
+
+  it('they spoke again after the pause: the early answer is dropped and the full segment gets its own', async () => {
+    const t = setup([NEW('Half a question.'), NEW('Whole question.')])
+    const now = Date.now()
+    t.director.onThemPause(now - 3000, now)
+    await sleep(100)
+    t.director.onThemResume()
+    await sleep(50)
+    expect(t.state.cards).toHaveLength(0)
+    t.director.onThemEnd(now - 3000, now + 2000)
+    await sleep(300)
+    expect(t.runs.map((r) => r.outcome)).toEqual(['cancelled', 'new'])
+    expect(t.state.cards[0].sections[0].say).toBe('Whole question.')
+  })
+
+  it('a pause does not cut off an answer that is still being written on screen', async () => {
+    const t = setup([
+      { text: NEW('A long first answer, still streaming.'), chunkMs: 40 },
+      NEW('X.')
+    ])
+    const now = Date.now()
+    t.director.onThemEnd(now - 3000, now)
+    await sleep(120)
+    expect(t.director.onThemPause(now + 50, now + 600)).toBe(false)
+    await sleep(400)
+    expect(t.state.cards[0].sections[0].say).toBe('A long first answer, still streaming.')
+  })
+
   it('the user talked through their remark: a follow-up waits in the queue, the card on screen stays', async () => {
     const t = setup([NEW('One.'), EXT('Two.')])
     await t.auto()
